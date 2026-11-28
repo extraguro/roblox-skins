@@ -85,7 +85,7 @@ function startWait(sec,method){stopWait();let left=sec;const tick=()=>{const m=M
 const on=new Set();
 const esc=s=>(s==null?'':String(s)).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 const num=id=>{const v=$(id).value;return v===''?null:+v};
-function cardEl(c){const a=document.createElement('a');a.className='card';a.href=c.url;a.target='_blank';a.rel='noopener';
+function cardEl(c){const a=document.createElement('a');a.className='card';a.href='tg://resolve?domain='+encodeURIComponent(c.username);
  const av=c.avatar?`<img class="av" src="${c.avatar}" loading="lazy">`:`<div class="av">${esc((c.title||'?')[0])}</div>`;
  const subs=c.subs!=null?c.subs.toLocaleString('ru')+' подп.':'';
  a.innerHTML=`${av}<div><div class="t">${esc(c.title)}${c.verified?' ✔':''}</div><div class="u">@${c.username}</div><div class="s">${({channel:'Канал',group:'Группа',user:'Пользователь',bot:'Бот'})[c.type]||'—'} · ${subs}${c.created?' · создан '+fmtDate(c):''}</div><div class="d">${esc(c.about)}</div>${postSnip(c)}${linkInfo(c)}</div>`;return a}
