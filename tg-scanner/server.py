@@ -2,6 +2,8 @@
 """Веб-GUI для сканера каналов Telegram. Запуск: python server.py -> http://127.0.0.1:5000"""
 import asyncio
 from datetime import datetime, timezone
+import itertools
+import string
 import uuid
 import glob
 import json
@@ -19,7 +21,7 @@ from telethon.errors import (
 )
 
 import webscan as W
-from tg_scan import USERNAME_RE, candidates
+from tg_scan import USERNAME_RE
 
 BASE = os.path.dirname(os.path.abspath(__file__))
 AVATARS = os.path.join(BASE, "avatars")
@@ -275,8 +277,42 @@ def chat_username(chat):
     return None
 
 
-async def scan(q, stop, word, start, end, limit, delay, only_channels, pattern, posts, check_links,
-               mode="search", search_numbers=0, run=None):
+TOKEN = re.compile(r"\{(w|n|l2|l)\}")
+LETTERS = string.ascii_lowercase
+MAX_NAMES = 5000
+
+
+def expand_templates(word, templates, start, end, include_base):
+    """Шаблоны: {w} слово, {n} число От…До, {l} буква a-z, {l2} пара букв aa-zz."""
+    out, seen = [], set()
+
+    def add(x):
+        if x and x.lower() not in seen:
+            seen.add(x.lower())
+            out.append(x)
+
+    if include_base:
+        add(word)
+    for t in templates:
+        toks = TOKEN.findall(t)
+        if not toks:
+            add(t)
+            continue
+        size = 1
+        for k in toks:
+            size *= {"w": 1, "n": max(0, end - start + 1), "l": 26, "l2": 676}[k]
+        if size + len(out) > MAX_NAMES:
+            raise ValueError(f"Слишком много вариантов (больше {MAX_NAMES}). Сузь диапазон или шаблон.")
+        pools = [[word] if k == "w" else [str(i) for i in range(start, end + 1)] if k == "n"
+                 else list(LETTERS) if k == "l" else [a + b for a in LETTERS for b in LETTERS] for k in toks]
+        for combo in itertools.product(*pools):
+            it = iter(combo)
+            add(TOKEN.sub(lambda m: next(it), t))
+    return out
+
+
+async def scan(q, stop, word, names, limit, delay, only_channels, posts, check_links,
+               mode="search", run=None):
     api_id, api_hash = get_creds()
     if not api_id or not api_hash:
         q.put({"event": "error", "msg": "Не заданы api_id / api_hash — введи их в блоке входа"})
@@ -305,7 +341,7 @@ async def scan(q, stop, word, start, end, limit, delay, only_channels, pattern, 
         try:
             if mode == "search":
                 # обычный текстовый поиск Telegram: 1 запрос = до 100 каналов
-                queries = [word] + [f"{word}{i}" for i in range(1, search_numbers + 1)]
+                queries = names
                 q.put({"event": "start", "total": len(queries)})
                 for query in queries:
                     if stop.is_set() or found >= limit:
@@ -332,11 +368,6 @@ async def scan(q, stop, word, start, end, limit, delay, only_channels, pattern, 
                     q.put({"event": "progress", "checked": checked, "found": found, "current": query})
                     await nap(delay)
             else:
-                names = []
-                if pattern in ("plain", "both"):
-                    names += list(candidates(word, start, end, True))
-                if pattern in ("underscore", "both"):
-                    names += [f"{word}_{i}" for i in range(start, end + 1)]
                 q.put({"event": "start", "total": len(names)})
                 for name in names:
                     if stop.is_set() or found >= limit:
@@ -413,15 +444,10 @@ async def web_card(name, only_channels, posts):
             "verified": False, "url": f"https://t.me/{name}"}
 
 
-async def scan_web(q, stop, word, start, end, limit, delay, only_channels, pattern, posts, run=None, **_):
+async def scan_web(q, stop, word, names, limit, delay, only_channels, posts, run=None, **_):
     """Перебор имён через публичные страницы t.me — без аккаунта и без Telegram API."""
     found = checked = bad = 0
     warned = False
-    names = []
-    if pattern in ("plain", "both"):
-        names += list(candidates(word, start, end, True))
-    if pattern in ("underscore", "both"):
-        names += [f"{word}_{i}" for i in range(start, end + 1)]
     q.put({"event": "start", "total": len(names)})
     try:
         for name in names:
@@ -723,20 +749,37 @@ def api_stop():
     return jsonify(ok=True)
 
 
+def sse_error(msg):
+    return Response("data: " + json.dumps({"event": "error", "msg": msg}, ensure_ascii=False) + "\n\n",
+                    mimetype="text/event-stream")
+
+
 @app.route("/api/scan")
 def api_scan():
     g = request.args.get
     word = (g("word") or "").strip()
     if not word:
         return Response("word required", 400)
-    params = dict(word=word, start=int(g("start", 1)), end=int(g("max", 900)),
-                  limit=int(g("limit", 200)), delay=float(g("delay", 1.2)),
+    mode = g("mode") if g("mode") in ("web", "brute", "search") else "web"
+    templates = [t.strip() for t in (g("templates") or "{w}{n}").split(",") if t.strip()]
+    try:
+        names = expand_templates(word, templates, int(g("start", 1)), int(g("max", 900)), g("base", "1") == "1")
+    except ValueError as e:
+        return sse_error(str(e))
+    dropped = 0
+    if mode != "search":  # юзернеймы: только латиница, цифры, _ ; 5-32 символа, первая буква
+        valid = [n for n in names if USERNAME_RE.match(n)]
+        if not valid:
+            return sse_error("Для режимов перебора имён нужны латинские буквы без пробелов "
+                             "(юзернейм: 5–32 символа, начинается с буквы). Шаблоны с пробелом и кириллица "
+                             "работают только в режиме «Поиск по слову».")
+        dropped, names = len(names) - len(valid), valid
+    if not names:
+        return sse_error("Шаблон не дал ни одного варианта")
+    params = dict(word=word, names=names, limit=int(g("limit", 200)), delay=float(g("delay", 1.2)),
                   only_channels=g("channels_only", "1") == "1",
-                  pattern=g("pattern", "plain"),
                   posts=max(0, min(50, int(g("posts", 10)))),
-                  check_links=g("check_links") == "1",
-                  mode=(g("mode") if g("mode") in ("web", "brute", "search") else "web"),
-                  search_numbers=max(0, min(999, int(g("search_numbers", 0)))))
+                  check_links=g("check_links") == "1", mode=mode)
     if not scan_lock.acquire(blocking=False):
         # прошлый скан ещё жив (например, после обновления страницы) — останавливаем и ждём
         if ACTIVE["stop"] is not None:
@@ -750,6 +793,9 @@ def api_scan():
            "created": datetime.now(timezone.utc).isoformat(), "usernames": []}
     runs.append(run)
     params["run"] = run
+    if dropped:
+        q.put({"event": "notice", "msg": f"Пропущено вариантов: {dropped} — с пробелом, кириллицей или неверной длиной. "
+                                         "Шаблоны с пробелом работают только в режиме «Поиск по слову»."})
     q.put({"event": "run", "run": {k: run[k] for k in ("id", "word", "mode", "created")}})
 
     def worker():
