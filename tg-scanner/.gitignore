@@ -8,3 +8,5 @@ results.json.tmp
 page_*.html
 viewed.json
 viewed.json.tmp
+runs.json
+runs.json.tmp

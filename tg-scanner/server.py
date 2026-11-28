@@ -2,6 +2,7 @@
 """Веб-GUI для сканера каналов Telegram. Запуск: python server.py -> http://127.0.0.1:5000"""
 import asyncio
 from datetime import datetime, timezone
+import uuid
 import glob
 import json
 import os
@@ -135,12 +136,33 @@ except (OSError, ValueError, KeyError, TypeError):
     results = {}
 
 
+RUNS = os.path.join(BASE, "runs.json")  # папки-«попытки» (в .gitignore)
+try:
+    with open(RUNS, encoding="utf-8") as _f:
+        runs = json.load(_f)
+except (OSError, ValueError):
+    runs = []
+if results and not runs:  # миграция: каналы, найденные до появления папок
+    runs.append({"id": "legacy", "word": "Ранее найденные", "mode": "legacy",
+                 "created": datetime.now(timezone.utc).isoformat(), "usernames": list(results)})
+
+
+def _dump(path, data):
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(data, f, ensure_ascii=False)
+    os.replace(tmp, path)
+
+
 def save_results():
     with results_lock:
-        tmp = RESULTS + ".tmp"
-        with open(tmp, "w", encoding="utf-8") as f:
-            json.dump(list(results.values()), f, ensure_ascii=False)
-        os.replace(tmp, RESULTS)
+        _dump(RESULTS, list(results.values()))
+        _dump(RUNS, runs)
+
+
+def run_add(run, username):
+    if run is not None and username not in run["usernames"]:
+        run["usernames"].append(username)
 
 
 async def fetch_posts(client, chat, n):
@@ -254,7 +276,7 @@ def chat_username(chat):
 
 
 async def scan(q, stop, word, start, end, limit, delay, only_channels, pattern, posts, check_links,
-               mode="search", search_numbers=0):
+               mode="search", search_numbers=0, run=None):
     api_id, api_hash = get_creds()
     if not api_id or not api_hash:
         q.put({"event": "error", "msg": "Не заданы api_id / api_hash — введи их в блоке входа"})
@@ -275,6 +297,7 @@ async def scan(q, stop, word, start, end, limit, delay, only_channels, pattern, 
             found += 1
             r["scanned_at"] = datetime.now(timezone.utc).isoformat()
             results[r["username"]] = r
+            run_add(run, r["username"])
             if found % 10 == 0:
                 save_results()
             q.put({"event": "found", "card": r})
@@ -390,7 +413,7 @@ async def web_card(name, only_channels, posts):
             "verified": False, "url": f"https://t.me/{name}"}
 
 
-async def scan_web(q, stop, word, start, end, limit, delay, only_channels, pattern, posts, **_):
+async def scan_web(q, stop, word, start, end, limit, delay, only_channels, pattern, posts, run=None, **_):
     """Перебор имён через публичные страницы t.me — без аккаунта и без Telegram API."""
     found = checked = bad = 0
     warned = False
@@ -410,6 +433,7 @@ async def scan_web(q, stop, word, start, end, limit, delay, only_channels, patte
                     found += 1
                     r["scanned_at"] = datetime.now(timezone.utc).isoformat()
                     results[name] = r
+                    run_add(run, name)
                     if found % 10 == 0:
                         save_results()
                     q.put({"event": "found", "card": r})
@@ -602,11 +626,38 @@ def api_results():
     return jsonify(list(results.values()))
 
 
+@app.route("/api/runs")
+def api_runs():
+    return jsonify(runs)
+
+
+@app.route("/api/runs/delete", methods=["POST"])
+def api_runs_delete():
+    if scan_lock.locked():
+        return jsonify(error="Сначала останови поиск"), 409
+    rid = request.get_json(force=True).get("id")
+    run = next((r for r in runs if r["id"] == rid), None)
+    if run is None:
+        return jsonify(error="Папка не найдена"), 404
+    runs.remove(run)
+    keep = {u for r in runs for u in r["usernames"]}
+    for u in run["usernames"]:
+        if u not in keep:  # канал больше ни в одной папке — удаляем вместе с аватаркой
+            results.pop(u, None)
+            try:
+                os.remove(os.path.join(AVATARS, f"{u}.jpg"))
+            except OSError:
+                pass
+    save_results()
+    return jsonify(ok=True)
+
+
 @app.route("/api/results/clear", methods=["POST"])
 def api_results_clear():
     if scan_lock.locked():
         return jsonify(error="Сначала останови поиск"), 409
     results.clear()
+    runs.clear()
     save_results()
     for f in glob.glob(os.path.join(AVATARS, "*.jpg")):
         try:
@@ -695,6 +746,11 @@ def api_scan():
     q, stop = queue.Queue(), threading.Event()
     ACTIVE["stop"] = stop
     ACTIVE["q"] = q
+    run = {"id": uuid.uuid4().hex[:8], "word": word, "mode": params["mode"],
+           "created": datetime.now(timezone.utc).isoformat(), "usernames": []}
+    runs.append(run)
+    params["run"] = run
+    q.put({"event": "run", "run": {k: run[k] for k in ("id", "word", "mode", "created")}})
 
     def worker():
         try:

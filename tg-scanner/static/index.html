@@ -27,6 +27,10 @@ main.list{grid-template-columns:1fr}
 .t{font-weight:600;line-height:1.25;word-break:break-word}.u{color:var(--ac);font-size:13px}
 .s{color:var(--mut);font-size:12px;margin:2px 0 6px}.d{font-size:13px;color:#c3ccd5;display:-webkit-box;-webkit-line-clamp:4;-webkit-box-orient:vertical;overflow:hidden;white-space:pre-line;word-break:break-word}
 .err{color:#ff7b72}
+#folders{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}
+.fold{display:inline-flex;align-items:center;gap:6px;border:1px solid var(--bd);background:var(--card);border-radius:8px;padding:5px 10px;font-size:13px;cursor:pointer}
+.fold.on{border-color:var(--ac);background:#1d3345}.fold small{color:var(--mut)}
+.fold .x{color:var(--mut);padding:0 2px}.fold .x:hover{color:#ff7b72}
 .card.seen{opacity:.5}.seen-b{color:#3fb950;font-size:12px;font-weight:400;margin-left:6px}
 #auth{max-width:420px;margin:30px auto;padding:20px;background:var(--card);border:1px solid var(--bd);border-radius:14px}
 #auth h2{margin:0 0 4px;font-size:18px}#auth p{color:var(--mut);font-size:13px;margin:0 0 14px}
@@ -78,12 +82,13 @@ main.list{grid-template-columns:1fr}
  </div>
 </div>
 <div id="notes" style="font-size:13px;margin-top:6px"></div>
+<div id="folders"></div>
 <div id="bar"><span id="st">Введи слово и нажми «Искать»</span> · <b id="cnt"></b><div id="prog"><div></div></div></div>
 </div></header>
 <section id="auth" hidden></section>
 <main id="grid"></main><div id="empty" hidden>Ничего не подходит под фильтры</div>
 <script>
-const $=s=>document.querySelector(s),grid=$('#grid');const viewed=new Set();let es=null,total=1,all=[],wt=null;function stopWait(){if(wt){clearInterval(wt);wt=null}}
+const $=s=>document.querySelector(s),grid=$('#grid');const viewed=new Set();let es=null,total=1,all=[],wt=null,runs=[],cur='all',curScan=null;function stopWait(){if(wt){clearInterval(wt);wt=null}}
 function startWait(sec,method){stopWait();let left=sec;const tick=()=>{const m=Math.floor(left/60),s=left%60;$('#st').innerHTML=`<span class="err">⏳ Telegram просит подождать: ${m} мин ${s} с</span> ${method?` (${method})`:''} — это не зависание, поиск продолжится сам`;if(left--<=0)stopWait()};tick();wt=setInterval(tick,1000)}
 const on=new Set();
 const esc=s=>(s==null?'':String(s)).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
@@ -108,8 +113,23 @@ function postHit(c,q){return (c.posts||[]).find(p=>p.toLowerCase().includes(q))}
 function matchQ(c,q){const w=$('#fin').value;
  const meta=((c.title||'')+' '+(c.about||'')+' '+c.username).toLowerCase().includes(q);
  if(w==='meta')return meta;if(w==='posts')return !!postHit(c,q);return meta||!!postHit(c,q)}
+function baseList(){if(cur==='all')return all;const r=runs.find(x=>x.id===cur);if(!r)return all;const s=new Set(r.usernames);return all.filter(c=>s.has(c.username))}
+const MODE={web:'t.me',search:'поиск',brute:'API',legacy:''};
+function fmtDT(iso){const d=new Date(iso);return d.toLocaleDateString('ru',{day:'2-digit',month:'2-digit'})+' '+d.toLocaleTimeString('ru',{hour:'2-digit',minute:'2-digit'})}
+function renderFolders(){const f=$('#folders');f.replaceChildren();
+ const mk=(id,label,sub,run)=>{const e=document.createElement('span');e.className='fold'+(cur===id?' on':'');
+  e.append('📁 '+label);if(sub){const s=document.createElement('small');s.textContent=sub;e.append(s)}
+  if(run){const x=document.createElement('span');x.className='x';x.textContent='✕';x.title='Удалить папку';x.onclick=ev=>{ev.stopPropagation();delRun(run)};e.append(x)}
+  e.onclick=()=>{cur=id;render()};f.append(e)};
+ mk('all',`Все (${all.length})`,'');
+ [...runs].reverse().forEach(r=>mk(r.id,`${r.word} (${r.usernames.length})`,[MODE[r.mode],fmtDT(r.created)].filter(Boolean).join(' · '),r))}
+async function delRun(r){if(es){alert('Сначала останови поиск');return}
+ if(!confirm(`Удалить папку «${r.word}» (${r.usernames.length}) вместе с каналами, которых нет в других папках?`))return;
+ try{await post('/api/runs/delete',{id:r.id})}catch(e){alert(e.message);return}
+ runs=runs.filter(x=>x!==r);const keep=new Set(runs.flatMap(x=>x.usernames));const gone=new Set(r.usernames.filter(u=>!keep.has(u)));
+ all=all.filter(c=>!gone.has(c.username));if(cur===r.id)cur='all';render()}
 function visible(){const mn=num('#fmin'),mx=num('#fmax'),q=$('#fq').value.trim().toLowerCase();
- let r=all.filter(c=>{const s=c.subs??0;
+ let r=baseList().filter(c=>{const s=c.subs??0;
   const L=c.links,tl=L?L.total:0,dl=L?L.dead:0,ln=num('#flinks'),an=num('#falive'),dn=num('#fdead');
   const ck=L?L.checked!==false:false;if(ln!=null&&tl<ln)return false;if(an!=null&&(!ck||(tl-dl)<an))return false;if(dn!=null&&(!ck||(dl+(L.empty||0))<dn))return false;
   if(mn!=null&&s<mn)return false;if(mx!=null&&s>mx)return false;
@@ -129,9 +149,9 @@ function visible(){const mn=num('#fmin'),mx=num('#fmax'),q=$('#fq').value.trim()
  else if(so==='name')r.sort((a,b)=>(a.title||'').localeCompare(b.title||'','ru'));
  else if(so==='user')r.sort((a,b)=>a.username.localeCompare(b.username));
  return r}
-function render(){const r=visible();grid.className=$('#view').value==='list'?'list':'';
- grid.replaceChildren(...r.map(cardEl));$('#cnt').textContent=all.length?`показано ${r.length} из ${all.length}`:'';
- $('#empty').hidden=!(all.length&&!r.length)}
+function render(){renderFolders();const r=visible();grid.className=$('#view').value==='list'?'list':'';
+ grid.replaceChildren(...r.map(cardEl));const bl=baseList().length;$('#cnt').textContent=bl?`показано ${r.length} из ${bl}`:'';
+ $('#empty').hidden=!(bl&&!r.length)}
 let t=null;const rs=()=>{clearTimeout(t);t=setTimeout(render,80)};
 ['#fmin','#fmax','#fq','#fdead','#flinks','#falive'].forEach(s=>$(s).oninput=rs);['#sort','#view','#fin','#fd1','#fd2'].forEach(s=>$(s).onchange=render);
 document.querySelectorAll('.chip').forEach(ch=>ch.onclick=()=>{const k=ch.dataset.k;
@@ -149,11 +169,12 @@ $('#f').onsubmit=e=>{e.preventDefault();if(es)return;$('#notes').replaceChildren
  $('#go').disabled=true;$('#stop').hidden=false;$('#st').textContent='Подключаюсь…';
  es=new EventSource('/api/scan?'+new URLSearchParams(new FormData(e.target)));
  es.onmessage=m=>{const d=JSON.parse(m.data);
-  if(d.event==='wait')startWait(d.seconds,d.method);
+  if(d.event==='run'){runs.push({...d.run,usernames:[]});cur=d.run.id;curScan=d.run.id;render()}
+  else if(d.event==='wait')startWait(d.seconds,d.method);
   else if(d.event==='notice'){const n=document.createElement('div');n.className='err';n.textContent='⚠ '+d.msg;$('#notes').append(n)}
   else if(d.event==='resume')stopWait();
   else if(d.event==='start')total=d.total;
-  else if(d.event==='found'){const i=all.findIndex(x=>x.username===d.card.username);i>=0?all[i]=d.card:all.push(d.card);rs()}
+  else if(d.event==='found'){const rn=runs.find(x=>x.id===curScan);if(rn&&!rn.usernames.includes(d.card.username))rn.usernames.push(d.card.username);const i=all.findIndex(x=>x.username===d.card.username);i>=0?all[i]=d.card:all.push(d.card);rs()}
   else if(d.event==='progress'){stopWait();$('#st').textContent=`Проверено ${d.checked}/${total} · найдено ${d.found} · @${d.current}`;$('#prog div').style.width=(d.checked/total*100)+'%'}
   else if(d.event==='done')end(`Готово: проверено ${d.checked}, найдено ${d.found}`);
   else if(d.event==='error')end(d.msg,true)};
@@ -193,10 +214,11 @@ function authUI(st){lastSt=st;const box=$('#auth'),acc=$('#acc'),ok=st.authorize
  box.querySelectorAll('input').forEach(i=>i.onkeydown=e=>{if(e.key==='Enter'){const b=box.querySelector('button:not(.sec)');if(b)b.click()}})}
 async function checkAuth(){try{authUI(await fetch('/api/auth/status').then(r=>r.json()))}catch(e){$('#st').textContent='Нет связи с сервером'}}
 checkAuth();
-$('#clr').onclick=async()=>{if(!all.length||!confirm(`Удалить все сохранённые каналы (${all.length})?`))return;
- try{await post('/api/results/clear');all=[];render();$('#st').textContent='Список очищен'}catch(e){alert(e.message)}};
+$('#clr').onclick=async()=>{if(!all.length||!confirm(`Удалить ВСЕ папки и сохранённые каналы (${all.length})?`))return;
+ try{await post('/api/results/clear');all=[];runs=[];cur='all';render();$('#st').textContent='Список очищен'}catch(e){alert(e.message)}};
 $('#clrv').onclick=async()=>{if(!viewed.size||!confirm('Снять отметку «просмотрено» со всех каналов?'))return;
  await fetch('/api/viewed/clear',{method:'POST'}).catch(()=>{});viewed.clear();render()};
 fetch('/api/viewed').then(r=>r.json()).then(v=>{v.forEach(x=>viewed.add(x));render()}).catch(()=>{});
+fetch('/api/runs').then(r=>r.json()).then(r=>{runs=r;render()}).catch(()=>{});
 fetch('/api/results').then(r=>r.json()).then(r=>{all=r;render();if(r.length)$('#st').textContent=`Загружено сохранённых каналов: ${r.length}`}).catch(()=>{});
 </script></body></html>
