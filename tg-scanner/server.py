@@ -616,6 +616,45 @@ def api_results_clear():
     return jsonify(ok=True)
 
 
+# ---------------- отметки «просмотрено» ----------------
+VIEWED = os.path.join(BASE, "viewed.json")  # в .gitignore
+try:
+    with open(VIEWED, encoding="utf-8") as _f:
+        viewed = set(json.load(_f))
+except (OSError, ValueError, TypeError):
+    viewed = set()
+
+
+def save_viewed():
+    with results_lock:
+        tmp = VIEWED + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(sorted(viewed), f)
+        os.replace(tmp, VIEWED)
+
+
+@app.route("/api/viewed")
+def api_viewed():
+    return jsonify(sorted(viewed))
+
+
+@app.route("/api/viewed", methods=["POST"])
+def api_viewed_set():
+    j = request.get_json(force=True)
+    u = (j.get("username") or "").strip().lower()
+    if u:
+        viewed.add(u)
+        save_viewed()
+    return jsonify(ok=True)
+
+
+@app.route("/api/viewed/clear", methods=["POST"])
+def api_viewed_clear():
+    viewed.clear()
+    save_viewed()
+    return jsonify(ok=True)
+
+
 @app.route("/")
 def index():
     return send_from_directory(app.static_folder, "index.html")

@@ -27,6 +27,7 @@ main.list{grid-template-columns:1fr}
 .t{font-weight:600;line-height:1.25;word-break:break-word}.u{color:var(--ac);font-size:13px}
 .s{color:var(--mut);font-size:12px;margin:2px 0 6px}.d{font-size:13px;color:#c3ccd5;display:-webkit-box;-webkit-line-clamp:4;-webkit-box-orient:vertical;overflow:hidden;white-space:pre-line;word-break:break-word}
 .err{color:#ff7b72}
+.card.seen{opacity:.5}.seen-b{color:#3fb950;font-size:12px;font-weight:400;margin-left:6px}
 #auth{max-width:420px;margin:30px auto;padding:20px;background:var(--card);border:1px solid var(--bd);border-radius:14px}
 #auth h2{margin:0 0 4px;font-size:18px}#auth p{color:var(--mut);font-size:13px;margin:0 0 14px}
 #auth label{margin-bottom:10px}#auth input{width:100%}#auth button{width:100%;margin-top:4px}#auth a{color:var(--ac)}
@@ -67,10 +68,12 @@ main.list{grid-template-columns:1fr}
   <span class="chip" data-k="desc">С описанием</span>
   <span class="chip" data-k="ava">С аватаркой</span>
   <span class="chip" data-k="ver">Верифицированные</span>
+  <span class="chip" data-k="unseen">Скрыть просмотренные</span>
   <span class="chip" data-k="ch">Только каналы</span>
   <span class="chip" data-k="gr">Только группы</span>
   <button type="button" id="reset" class="sec">Сбросить</button>
   <button type="button" id="csv" class="sec">⬇ CSV</button>
+  <button type="button" id="clrv" class="sec">Снять отметки</button>
   <button type="button" id="clr" class="sec">🗑 Очистить список</button>
  </div>
 </div>
@@ -80,17 +83,22 @@ main.list{grid-template-columns:1fr}
 <section id="auth" hidden></section>
 <main id="grid"></main><div id="empty" hidden>Ничего не подходит под фильтры</div>
 <script>
-const $=s=>document.querySelector(s),grid=$('#grid');let es=null,total=1,all=[],wt=null;function stopWait(){if(wt){clearInterval(wt);wt=null}}
+const $=s=>document.querySelector(s),grid=$('#grid');const viewed=new Set();let es=null,total=1,all=[],wt=null;function stopWait(){if(wt){clearInterval(wt);wt=null}}
 function startWait(sec,method){stopWait();let left=sec;const tick=()=>{const m=Math.floor(left/60),s=left%60;$('#st').innerHTML=`<span class="err">⏳ Telegram просит подождать: ${m} мин ${s} с</span> ${method?` (${method})`:''} — это не зависание, поиск продолжится сам`;if(left--<=0)stopWait()};tick();wt=setInterval(tick,1000)}
 const on=new Set();
 const esc=s=>(s==null?'':String(s)).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 const num=id=>{const v=$(id).value;return v===''?null:+v};
 function cardEl(c){const a=document.createElement('a');a.className='card';a.href='tg://resolve?domain='+encodeURIComponent(c.username);
+ if(viewed.has(c.username.toLowerCase()))a.classList.add('seen');
+ a.addEventListener('click',()=>markSeen(c.username,a));a.addEventListener('auxclick',()=>markSeen(c.username,a));
  const av=c.avatar?`<img class="av" src="${c.avatar}" loading="lazy">`:`<div class="av">${esc((c.title||'?')[0])}</div>`;
  const subs=c.subs!=null?c.subs.toLocaleString('ru')+' подп.':'';
- a.innerHTML=`${av}<div><div class="t">${esc(c.title)}${c.verified?' ✔':''}</div><div class="u">@${c.username}</div><div class="s">${({channel:'Канал',group:'Группа',user:'Пользователь',bot:'Бот'})[c.type]||'—'} · ${subs}${c.created?' · создан '+fmtDate(c):''}</div><div class="d">${esc(c.about)}</div>${postSnip(c)}${linkInfo(c)}</div>`;return a}
+ a.innerHTML=`${av}<div><div class="t">${esc(c.title)}${c.verified?' ✔':''}<span class="seen-b">${viewed.has(c.username.toLowerCase())?'✓ просмотрено':''}</span></div><div class="u">@${c.username}</div><div class="s">${({channel:'Канал',group:'Группа',user:'Пользователь',bot:'Бот'})[c.type]||'—'} · ${subs}${c.created?' · создан '+fmtDate(c):''}</div><div class="d">${esc(c.about)}</div>${postSnip(c)}${linkInfo(c)}</div>`;return a}
 function postSnip(c){const q=$('#fq').value.trim().toLowerCase();if(!q||$('#fin').value==='meta')return'';const p=postHit(c,q);if(!p)return'';const i=p.toLowerCase().indexOf(q),s=Math.max(0,i-40);return `<div class="s">📝 …${esc(p.slice(s,i+q.length+80).replace(/\s+/g,' '))}…</div>`}
 function fmtDate(c){return c.created?new Date(c.created).toLocaleDateString('ru'):''}
+function markSeen(u,el){const k=u.toLowerCase();if(viewed.has(k))return;viewed.add(k);
+ fetch('/api/viewed',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({username:k})}).catch(()=>{});
+ el.classList.add('seen');const b=el.querySelector('.seen-b');if(b)b.textContent='✓ просмотрено'}
 function linkInfo(c){const l=c.links;if(!l)return'';
  const ic={dead:'✖',alive:'✔',unknown:'?'};
  const tip=esc((l.items||l.dead_list.map(u=>({url:u,status:'dead'}))).map(i=>`${ic[i.status]} ${i.url}`+(i.title?` — ${i.title}`:'')+(i.members!=null?` (${i.members} уч.)`:'')+(i.request_needed?' · по заявке':'')+(i.reason?` — ${i.reason}`:'')).join('\n'));
@@ -108,7 +116,7 @@ function visible(){const mn=num('#fmin'),mx=num('#fmax'),q=$('#fq').value.trim()
   const d1=$('#fd1').value,d2=$('#fd2').value;
   if(d1||d2){if(!c.created)return false;const d=c.created.slice(0,10);if(d1&&d<d1)return false;if(d2&&d>d2)return false}
   if(q&&!matchQ(c,q))return false;
-  if(on.has('desc')&&!c.about)return false;if(on.has('ava')&&!c.avatar)return false;
+  if(on.has('unseen')&&viewed.has(c.username.toLowerCase()))return false;if(on.has('desc')&&!c.about)return false;if(on.has('ava')&&!c.avatar)return false;
   if(on.has('ver')&&!c.verified)return false;if(on.has('ch')&&c.type!=='channel')return false;
   if(on.has('gr')&&c.type!=='group')return false;return true});
  const so=$('#sort').value;
@@ -187,5 +195,8 @@ async function checkAuth(){try{authUI(await fetch('/api/auth/status').then(r=>r.
 checkAuth();
 $('#clr').onclick=async()=>{if(!all.length||!confirm(`Удалить все сохранённые каналы (${all.length})?`))return;
  try{await post('/api/results/clear');all=[];render();$('#st').textContent='Список очищен'}catch(e){alert(e.message)}};
+$('#clrv').onclick=async()=>{if(!viewed.size||!confirm('Снять отметку «просмотрено» со всех каналов?'))return;
+ await fetch('/api/viewed/clear',{method:'POST'}).catch(()=>{});viewed.clear();render()};
+fetch('/api/viewed').then(r=>r.json()).then(v=>{v.forEach(x=>viewed.add(x));render()}).catch(()=>{});
 fetch('/api/results').then(r=>r.json()).then(r=>{all=r;render();if(r.length)$('#st').textContent=`Загружено сохранённых каналов: ${r.length}`}).catch(()=>{});
 </script></body></html>
